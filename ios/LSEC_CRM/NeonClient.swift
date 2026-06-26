@@ -56,6 +56,14 @@ final class APIClient {
         let (data, response): (Data, URLResponse)
         do {
             (data, response) = try await URLSession.shared.data(for: req)
+        } catch is CancellationError {
+            // The surrounding Task was cancelled (e.g. a SwiftUI .refreshable
+            // scope was torn down). This is not a real failure — propagate it
+            // as a cancellation so callers can ignore it instead of showing a
+            // bogus "Network error: cancelled" banner.
+            throw CancellationError()
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            throw CancellationError()
         } catch {
             throw APIError(message: "Network error: \(error.localizedDescription)")
         }

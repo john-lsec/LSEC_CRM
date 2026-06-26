@@ -71,8 +71,25 @@ final class AppStore: ObservableObject {
 
     // MARK: - Loading
 
+    /// In-flight load, if any. Kept so overlapping reload() callers share one
+    /// request instead of racing, and so the network work runs in a task that
+    /// is NOT a child of the caller's cancellation scope.
+    private var loadTask: Task<Void, Never>?
+
     func reload() async {
         guard isConfigured else { return }
+        // Run the load in an unstructured Task. Unlike a structured child, it
+        // does NOT inherit cancellation from the caller, so when SwiftUI tears
+        // down a .refreshable / .task scope mid-load the URLSession request is
+        // no longer cancelled — the refresh actually completes and the UI
+        // updates. Reuse an in-flight load if one is already running.
+        let task = loadTask ?? Task { await self.performReload() }
+        loadTask = task
+        await task.value
+        if loadTask == task { loadTask = nil }
+    }
+
+    private func performReload() async {
         isLoading = true
         defer { isLoading = false }
         do {
@@ -102,6 +119,10 @@ final class AppStore: ObservableObject {
     }
 
     func show(_ error: Error) {
+        // A cancelled request (e.g. a pull-to-refresh whose SwiftUI task was
+        // torn down) is not a user-facing failure — don't surface it.
+        if error is CancellationError { return }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return }
         show((error as? APIError)?.message ?? error.localizedDescription, isError: true)
     }
 
