@@ -12,6 +12,7 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject var store: AppStore
 
+    @AppStorage("appearanceMode") private var appearanceMode = AppearanceMode.system.rawValue
     @State private var email = ""
     @State private var password = ""
     @State private var working = false
@@ -19,6 +20,19 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Picker("Theme", selection: $appearanceMode) {
+                        ForEach(AppearanceMode.allCases) { mode in
+                            Text(mode.label).tag(mode.rawValue)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                } header: {
+                    Text("Appearance")
+                } footer: {
+                    Text("System follows your device's light/dark setting; Light and Dark override it.")
+                }
+
                 Section {
                     LabeledField("Email") {
                         TextField("you@company.com", text: $email)
@@ -46,7 +60,7 @@ struct SettingsView: View {
                         .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(Theme.dark)
+                    .tint(Theme.accent)
                     .disabled(working)
                 }
 
