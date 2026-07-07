@@ -115,7 +115,7 @@ struct LeadDetailView: View {
                     } label: {
                         Text("Log").frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent).tint(Theme.dark)
+                    .buttonStyle(.borderedProminent).tint(Theme.accent)
                 }
             }
 
@@ -184,7 +184,7 @@ struct LeadDetailView: View {
                             taskTitle = ""; useDue = false
                             Task { await store.addTask(leadId: leadId, title: title, dueDate: due) }
                         } label: { Text("Add") }
-                            .buttonStyle(.borderedProminent).tint(Theme.dark)
+                            .buttonStyle(.borderedProminent).tint(Theme.accent)
                     }
                 }
             }
