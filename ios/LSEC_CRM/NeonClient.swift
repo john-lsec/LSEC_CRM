@@ -13,6 +13,7 @@ import Foundation
 
 struct APIError: LocalizedError {
     let message: String
+    var statusCode: Int? = nil
     var errorDescription: String? { message }
 }
 
@@ -21,6 +22,9 @@ final class APIClient {
     var baseURL: String
     /// Bearer JWT used by the backend's verifyToken().
     var token: String
+    /// Called once when a request comes back 401 (expired/invalid token).
+    /// Returns a fresh token to retry the request with, or nil to give up.
+    var refreshToken: (() async -> String?)?
 
     init(baseURL: String, token: String) {
         self.baseURL = baseURL
@@ -38,9 +42,31 @@ final class APIClient {
     }
 
     /// Performs a request and returns raw data. Throws APIError on non-2xx.
+    /// On a 401 (expired/invalid token) it asks `refreshToken` for a fresh
+    /// token and retries the request once before failing.
     @discardableResult
     func send(method: String, path: String, body: [String: Any?]? = nil) async throws -> Data {
-        var req = URLRequest(url: try makeURL(path))
+        let url = try makeURL(path)
+        var (data, http) = try await perform(method: method, url: url, body: body)
+
+        if http.statusCode == 401, let refresh = refreshToken, let fresh = await refresh() {
+            token = fresh
+            (data, http) = try await perform(method: method, url: url, body: body)
+        }
+
+        guard (200..<300).contains(http.statusCode) else {
+            // Backend returns { "error": "..." } on failure.
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let msg = obj["error"] as? String {
+                throw APIError(message: msg, statusCode: http.statusCode)
+            }
+            throw APIError(message: "Request failed (HTTP \(http.statusCode))", statusCode: http.statusCode)
+        }
+        return data
+    }
+
+    private func perform(method: String, url: URL, body: [String: Any?]?) async throws -> (Data, HTTPURLResponse) {
+        var req = URLRequest(url: url)
         req.httpMethod = method
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if !token.isEmpty {
@@ -63,15 +89,7 @@ final class APIClient {
         guard let http = response as? HTTPURLResponse else {
             throw APIError(message: "No HTTP response")
         }
-        guard (200..<300).contains(http.statusCode) else {
-            // Backend returns { "error": "..." } on failure.
-            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let msg = obj["error"] as? String {
-                throw APIError(message: msg)
-            }
-            throw APIError(message: "Request failed (HTTP \(http.statusCode))")
-        }
-        return data
+        return (data, http)
     }
 
     func get<T: Decodable>(_ path: String) async throws -> T {
@@ -130,5 +148,17 @@ enum JWT {
 
     static func name(_ token: String) -> String? {
         payload(token)?["name"] as? String
+    }
+
+    static func expiry(_ token: String) -> Date? {
+        guard let exp = payload(token)?["exp"] as? NSNumber else { return nil }
+        return Date(timeIntervalSince1970: exp.doubleValue)
+    }
+
+    /// True when the token has expired (or will within `leeway` seconds).
+    /// Tokens without an `exp` claim never count as expired.
+    static func isExpired(_ token: String, leeway: TimeInterval = 60) -> Bool {
+        guard let exp = expiry(token) else { return false }
+        return exp.timeIntervalSinceNow < leeway
     }
 }

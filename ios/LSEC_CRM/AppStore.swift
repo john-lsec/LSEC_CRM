@@ -46,7 +46,9 @@ final class AppStore: ObservableObject {
     }
 
     private var repo: CRMRepository {
-        CRMRepository(client: APIClient(baseURL: baseURL, token: token))
+        let client = APIClient(baseURL: baseURL, token: token)
+        client.refreshToken = { [weak self] in await self?.refreshSession() }
+        return CRMRepository(client: client)
     }
 
     var currentUserId: Int? { JWT.userId(token) }
@@ -67,6 +69,42 @@ final class AppStore: ObservableObject {
             return true // unknown locally -> let the server decide
         }
         return level >= 7
+    }
+
+    // MARK: - Session
+
+    /// Signs in, stores the token, and saves the credentials to the Keychain
+    /// so the session can be silently renewed when the token expires.
+    func signIn(email: String, password: String) async throws {
+        token = try await AuthService.signIn(baseURL: baseURL, email: email, password: password)
+        Keychain.save(.init(email: email, password: password))
+    }
+
+    /// Explicit sign-out: forget the token and the stored credentials.
+    func signOut() {
+        token = ""
+        hasLoaded = false
+        Keychain.clear()
+    }
+
+    /// Called at launch: if the stored token is missing or expired but we have
+    /// saved credentials, silently sign in again so the user stays logged in.
+    func restoreSessionIfNeeded() async {
+        guard Keychain.load() != nil else { return }
+        if token.isEmpty || JWT.isExpired(token) {
+            _ = await refreshSession()
+        }
+    }
+
+    /// Re-authenticates with the Keychain credentials. Returns the fresh token,
+    /// or nil if there are no stored credentials or they no longer work
+    /// (e.g. the password was changed).
+    func refreshSession() async -> String? {
+        guard let creds = Keychain.load(),
+              let fresh = try? await AuthService.signIn(baseURL: baseURL, email: creds.email, password: creds.password)
+        else { return nil }
+        token = fresh
+        return fresh
     }
 
     // MARK: - Loading

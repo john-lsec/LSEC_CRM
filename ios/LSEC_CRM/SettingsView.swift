@@ -4,7 +4,8 @@
 //
 //  Authentication. The app talks to the same backend API as the web app at a
 //  fixed base URL (see AppStore.baseURL); you sign in with the same
-//  email/password and login endpoint the web app uses.
+//  email/password and login endpoint the web app uses. Once signed in you
+//  stay signed in (the session renews itself) until you tap Sign Out.
 //
 
 import SwiftUI
@@ -46,7 +47,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Authentication")
                 } footer: {
-                    Text("Signs in against \(loginEndpoint(from: store.baseURL)) with your email and password — the same endpoint the web app uses.")
+                    Text("Signs in against \(AuthService.loginEndpoint(from: store.baseURL)) with your email and password — the same endpoint the web app uses. You'll stay signed in on this device until you sign out.")
                 }
 
                 Section {
@@ -73,13 +74,15 @@ struct SettingsView: View {
                         }
                         Button("Reload Data") { Task { await store.reload() } }
                         Button("Sign Out", role: .destructive) {
-                            store.token = ""
-                            store.hasLoaded = false
+                            store.signOut()
                         }
                     }
                 }
             }
             .navigationTitle("Settings")
+            .onAppear {
+                if email.isEmpty, let saved = Keychain.load() { email = saved.email }
+            }
         }
     }
 
@@ -88,61 +91,15 @@ struct SettingsView: View {
         defer { working = false }
 
         do {
-            store.token = try await signIn()
+            try await store.signIn(email: email, password: password)
         } catch {
             store.show(error)
             return
         }
 
+        password = ""
         store.hasLoaded = false
         await store.reload()
         if store.hasLoaded { store.show("Connected") }
-    }
-
-    /// Derives the login endpoint from the API Base URL the same way the web
-    /// app does: the web app's API_BASE is the site origin and it POSTs to
-    /// `/auth/login` (a Netlify redirect to the `auth` function). The iOS base
-    /// URL is the origin followed by `/api`, so strip that suffix to recover
-    /// the origin and append `/auth/login`.
-    private func loginEndpoint(from base: String) -> String {
-        var origin = base.trimmingCharacters(in: .whitespaces)
-        while origin.hasSuffix("/") { origin.removeLast() }
-        for suffix in ["/api", "/.netlify/functions"] {
-            if origin.hasSuffix(suffix) {
-                origin.removeLast(suffix.count)
-                break
-            }
-        }
-        while origin.hasSuffix("/") { origin.removeLast() }
-        return origin + "/auth/login"
-    }
-
-    private func signIn() async throws -> String {
-        let urlStr = loginEndpoint(from: store.baseURL)
-        guard let url = URL(string: urlStr) else { throw APIError(message: "Enter a valid API Base URL") }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: ["email": email, "password": password])
-
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let msg = obj["error"] as? String { throw APIError(message: msg) }
-            throw APIError(message: "Sign in failed")
-        }
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw APIError(message: "Unexpected sign-in response")
-        }
-        for key in ["token", "accessToken", "jwt", "access_token"] {
-            if let t = obj[key] as? String { return t }
-        }
-        // Some APIs nest under "data".
-        if let inner = obj["data"] as? [String: Any] {
-            for key in ["token", "accessToken", "jwt"] {
-                if let t = inner[key] as? String { return t }
-            }
-        }
-        throw APIError(message: "No token found in sign-in response")
     }
 }

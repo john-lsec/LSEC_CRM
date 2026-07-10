@@ -33,6 +33,7 @@ struct RootView: View {
         }
         .animation(.easeInOut(duration: 0.2), value: store.banner)
         .task {
+            await store.restoreSessionIfNeeded()
             if store.isConfigured && !store.hasLoaded { await store.reload() }
         }
     }
